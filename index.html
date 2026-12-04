@@ -241,6 +241,23 @@
         grid-column: 4;
         grid-row: 1;
       }
+      button.day-freeze {
+        margin: 0;
+        padding: 0;
+        width: 24px;
+        height: 24px;
+        line-height: 1;
+        color: #9fb3e3;
+        background-color: transparent;
+      }
+      button.day-freeze[aria-pressed="true"] {
+        color: #dcf7ff;
+        background-color: #18547b;
+        border-color: #7edbff;
+      }
+      .day-frozen {
+        border-color: #4c91b3;
+      }
       .timer-container > .target-container {
         grid-column: 1 / 3;
         grid-row: 2;
@@ -395,6 +412,9 @@
       /* Приоритет: «пилюля»; первый приоритет мягко мигает */
       .timer-container > .priority-display-container {
         justify-self: end;
+        display: flex;
+        align-items: center;
+        gap: 6px;
       }
       .priority-display-container > div {
         display: inline-block;
@@ -510,7 +530,7 @@
       }
       .folder-header {
         display: grid;
-        grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+        grid-template-columns: auto minmax(0, 1fr) auto auto auto auto;
         align-items: center;
         gap: 6px;
       }
@@ -530,6 +550,10 @@
       }
       .folder-header > .folder-toggle {
         grid-column: 5;
+        grid-row: 1;
+      }
+      .folder-header > .day-freeze {
+        grid-column: 6;
         grid-row: 1;
       }
       .folder-header > .folder-target {
@@ -2082,6 +2106,11 @@
         static handleTimersContainerClick(event) {
           if (DayBuilder.isOpen()) return; // основной экран заблокирован (11.4.1)
           const target = event.target;
+          // Снежинка меняет только распределение времени, а не рекомендацию.
+          if (target.tagName === "BUTTON" && target.dataset.action === "toggle-day-freeze") {
+            DayAllocation.toggle(Utils.getTimerIdFromElement(target) ?? Utils.getFolderIdFromElement(target));
+            return;
+          }
           // Стрелка компактного режима — чисто визуальное действие: пересчёт
           // (autoUpdate) НЕ запускаем, чтобы раскрытие/сворачивание карточки
           // не пересчитывало планы и не дёргало облачную синхронизацию.
@@ -2298,10 +2327,10 @@
         }
         static toggleTracking(id) {
           SessionManager.checkAndPerformReset();
-          SessionManager.clearJustAfterResetFlag();
           const timers = AppState.getTimers();
           const timer = timers.find(t => t.id === id);
-          if (!timer) return;
+          if (!timer || (!timer.isTracking && DayAllocation.scope().frozen.has(id))) return;
+          SessionManager.clearJustAfterResetFlag();
           if (timer.isTracking) {
             const now = new Date(CloudSync.serverNow());
             AppState.setLastUpdateTime(now);
@@ -2626,11 +2655,11 @@
           }
         }
 
-        static calculateRemainingTime(timer) {
-          return timer.plannedSeconds - timer.trackedSeconds;
+        static calculateRemainingTime(timer, scope) {
+          return DayAllocation.plan(timer, scope) - timer.trackedSeconds;
         }
-        static updateRemainingTime(timer) {
-          timer.remainingSeconds = this.calculateRemainingTime(timer);
+        static updateRemainingTime(timer, scope) {
+          timer.remainingSeconds = this.calculateRemainingTime(timer, scope);
           return timer.remainingSeconds;
         }
         static setPlannedSeconds(timer, seconds) {
@@ -2893,7 +2922,16 @@
       }
       class PriorityCalculator {
         static calculatePriority(timers) {
-          const priorities = timers.map((timer, index) => {
+          const { frozen } = DayAllocation.scope();
+          const priorities = timers.filter(timer => {
+            if (!frozen.has(timer.id)) return true;
+            const display = AppState.getTimerPriorityElement(timer.id);
+            if (display) {
+              display.textContent = "Заморожено";
+              display.classList.remove("priority-top");
+            }
+            return false;
+          }).map(timer => {
             const actualProportion = ProportionCalculator.getActualProportion(
               timer.id
             );
@@ -2908,7 +2946,7 @@
             // Первый приоритет мягко мигает (только если есть из чего выбирать)
             priorityDisplay.classList.toggle(
               "priority-top",
-              index === 0 && timers.length > 1
+              index === 0 && priorities.length > 1
             );
           });
           return priorities;
@@ -2954,6 +2992,7 @@
         static updateActiveTimers(delta) {
           const timers = AppState.getTimers();
           const updatedTimers = [];
+          const scope = DayAllocation.scope();
           timers.forEach(t => {
             t.totalSeconds = t.totalSeconds || 0;
             t.dailyTotalSeconds = t.dailyTotalSeconds || 0;
@@ -2964,9 +3003,10 @@
               // снимка (сходятся на всех устройствах), а не копят дельты
               TimerModel.syncTrackedFromClock(t, now);
               updatedTimers.push(t);
+              const plan = DayAllocation.plan(t, scope);
               if (
-                t.trackedSeconds >= t.plannedSeconds &&
-                t.trackedSeconds - t.plannedSeconds < delta
+                t.trackedSeconds >= plan &&
+                t.trackedSeconds - plan < delta
               ) {
                 NotificationService.notifyTaskCompleted(t.name);
               }
@@ -3011,6 +3051,7 @@
           }
           // Авто-«Отошёл»: пока отсчёт не идёт, взводим away-режим (до
           // начисления времени активного таймера — порядок важен).
+          DayAllocation.pauseFrozenTracking();
           TimeManager.syncAutoAway();
           this.updateActiveTimers(delta);
           // Пауза могла случиться в этом же тике (в том числе авто-пауза
@@ -3112,11 +3153,10 @@
           this.updateDisplay();
         }
         static handleTimerUpdated(timer) {
-          this.updateTimerPlannedTime(timer);
+          this.updateTimerAllocation(timer, DayAllocation.scope());
           this.updateTimerTrackedTime(timer);
           this.updateTimerTotalTime(timer);
           this.updateTimerProportion(timer);
-          this.updateTimerRemainingTime(timer);
           this.updateTimerTrackButton(timer);
         }
         static handleTimersChanged(timers) {
@@ -3124,12 +3164,12 @@
         }
         static handleCalculationsUpdated() {
           const timers = AppState.getTimers();
+          const scope = DayAllocation.scope();
           timers.forEach(timer => {
-            this.updateTimerPlannedTime(timer);
+            this.updateTimerAllocation(timer, scope);
             this.updateTimerTrackedTime(timer);
             this.updateTimerTotalTime(timer);
             this.updateTimerProportion(timer);
-            this.updateTimerRemainingTime(timer);
           });
         }
         static addTimerElement(timer) {
@@ -3201,6 +3241,7 @@
           };
           walk(TreeModel.root(), container);
           FolderView.updateAllMeta();
+          DayAllocation.render();
         }
         static createTimerContainer(timer) {
           const timerDiv = document.createElement("div");
@@ -3328,6 +3369,7 @@
           ]);
           makeContainer("priority-display-container compact-visible", [
             elements.priorityDisplay,
+            DayAllocation.button(timer.id),
           ]);
           makeContainer("actual-proportion-container", [
             elements.actualProportionDisplay,
@@ -3625,10 +3667,14 @@
             targetInput.value = FreezeMode.shown("target", timer.id, String(timer.targetProportion));
           }
         }
-        static updateTimerPlannedTime(timer) {
+        static updateTimerAllocation(timer, scope) {
+          this.updateTimerPlannedTime(timer, scope);
+          this.updateTimerRemainingTime(timer, scope);
+        }
+        static updateTimerPlannedTime(timer, scope) {
           const plannedElem = AppState.getTimerPlannedElement(timer.id);
           if (plannedElem) {
-            plannedElem.textContent = Utils.formatTime(timer.plannedSeconds);
+            plannedElem.textContent = Utils.formatTime(DayAllocation.plan(timer, scope));
           }
         }
         static updateTimerTrackedTime(timer) {
@@ -3660,8 +3706,8 @@
             }
           }
         }
-        static updateTimerRemainingTime(timer) {
-          const remainingTime = TimerModel.updateRemainingTime(timer);
+        static updateTimerRemainingTime(timer, scope) {
+          const remainingTime = TimerModel.updateRemainingTime(timer, scope);
           const remainingElem = AppState.getTimerRemainingElement(timer.id);
           if (remainingElem) {
             remainingElem.textContent = Utils.formatTime(remainingTime);
@@ -3685,12 +3731,12 @@
         }
         static updateDisplay() {
           const timers = AppState.getTimers();
+          const scope = DayAllocation.scope();
           timers.forEach(timer => {
-            this.updateTimerPlannedTime(timer);
+            this.updateTimerAllocation(timer, scope);
             this.updateTimerTrackedTime(timer);
             this.updateTimerTotalTime(timer);
             this.updateTimerProportion(timer);
-            this.updateTimerRemainingTime(timer);
             this.updateTimerTrackButton(timer);
             this.updateTimerShare(timer);
           });
@@ -3968,7 +4014,7 @@
           let activeTimer = timers.find(t => t.isTracking);
           if (
             activeTimer &&
-            activeTimer.trackedSeconds > activeTimer.plannedSeconds
+            activeTimer.trackedSeconds > DayAllocation.plan(activeTimer)
           ) {
             AppState.setAutoAwayModeActive(true);
           } else {
@@ -3989,6 +4035,90 @@
             });
           }
           */
+        }
+      }
+      // Снежинка исключает ветку из текущего распределения, не меняя
+      // базовых планов для алгоритма рекомендаций и не трогая расписание.
+      class DayAllocation {
+        static scope() {
+          const frozen = new Set();
+          const inherited = new Set();
+          const walk = (nodes, parentFrozen) => {
+            nodes.forEach(node => {
+              if (parentFrozen) inherited.add(node.id);
+              const excluded = parentFrozen || node.dayFrozen === true;
+              if (excluded) frozen.add(node.id);
+              if (TreeModel.isFolder(node)) walk(node.children, excluded);
+            });
+          };
+          walk(TreeModel.root(), false);
+          let scale = 1;
+          if (frozen.size) {
+            let total = 0, included = 0;
+            AppState.getTimers().forEach(timer => {
+              total += timer.proportion;
+              if (!frozen.has(timer.id)) included += timer.proportion;
+            });
+            scale = included > 0 ? total / included : 0;
+          }
+          return { frozen, inherited, scale };
+        }
+        static plan(timer, { frozen, scale } = this.scope()) {
+          // У исключённого таймера нет оставшегося времени, «Факт» сохраняется.
+          return frozen.has(timer.id) ? timer.trackedSeconds : timer.plannedSeconds * scale;
+        }
+        static button(id) {
+          return UIFactory.createButton("❄", "toggle-day-freeze", {
+            id: `day-freeze-${id}`,
+            class: "day-freeze",
+            "aria-label": "Заморозка распределения времени",
+            "aria-pressed": "false",
+          });
+        }
+        static render() {
+          const scope = this.scope();
+          const syncButton = (id, host) => {
+            const button = document.getElementById(`day-freeze-${id}`);
+            if (!button) return;
+            const frozen = scope.frozen.has(id);
+            host.classList.toggle("day-frozen", frozen);
+            button.disabled = scope.inherited.has(id);
+            button.setAttribute("aria-pressed", String(frozen));
+            button.title = button.disabled ? "Заморожено родительской группой" :
+              frozen ? "Вернуть в распределение времени" : "Исключить из распределения времени";
+          };
+          TreeModel.allFolderNodes().forEach(node => syncButton(node.id, FolderView.folderElement(node.id)));
+          AppState.getTimers().forEach(timer => {
+            const card = AppState.getTimerElement(timer.id);
+            if (!card) return;
+            syncButton(timer.id, card);
+            card.querySelector('button[data-action="track"]').disabled = scope.frozen.has(timer.id);
+            TimerView.updateTimerAllocation(timer, scope);
+          });
+        }
+        static pauseFrozenTracking() {
+          const running = AppState.getTimers().filter(t => t.isTracking);
+          if (!running.length) return false;
+          const { frozen } = this.scope();
+          const toPause = running.filter(t => frozen.has(t.id));
+          toPause.forEach(t => TimerController.stopTracking(t));
+          if (toPause.length) CloudSync.clearTrackingOwner();
+          return toPause.length > 0;
+        }
+        static toggle(id) {
+          const loc = id === null ? null : TreeModel.findNode(id);
+          if (!loc || this.scope().inherited.has(id)) return;
+          if (loc.node.dayFrozen === true) delete loc.node.dayFrozen;
+          else loc.node.dayFrozen = true;
+          this.pauseFrozenTracking();
+          const timers = AppState.getTimers();
+          const remaining = TimeCalculator.getTotalTime();
+          CalculationService.updateTimerPlans(timers, remaining, null, TimeCalculator.calculateTotalWeight(timers));
+          if (AppState.isAwayModeActive()) AppState.setAwayStartTime(new Date(CloudSync.serverNow()));
+          this.render();
+          PriorityCalculator.calculatePriority(timers);
+          StorageService.saveTimersToLocalStorage();
+          CloudSync.bumpControl();
         }
       }
       // ============================================================
@@ -4026,6 +4156,7 @@
         static changed() {
           // Структура/Цели изменились — расписание конструктора следует за ними
           if (typeof ScheduleModel !== "undefined") ScheduleModel.reconcile();
+          DayAllocation.pauseFrozenTracking();
           AppState.notify("treeChanged", AppState.getTree());
         }
         static isFolder(node) {
@@ -4200,7 +4331,8 @@
               });
             } else if (item.k === this.KIND_TIMER) {
               out.push({ k: this.KIND_TIMER, id });
-            }
+            } else return;
+            if (item.dayFrozen === true) out[out.length - 1].dayFrozen = true;
           });
           return out;
         }
@@ -4848,7 +4980,8 @@
               "data-folder-id": String(node.id),
             })
           );
-          // справа — стрелка сворачивания (ТЗ 8.3)
+          // Справа — стрелка сворачивания (ТЗ 8.3) и снежинка.
+          header.appendChild(DayAllocation.button(node.id));
           header.appendChild(
             UIFactory.createButton(
               this.isCollapsed(node.id) ? this.EXPAND_ICON : this.COLLAPSE_ICON,
@@ -4967,6 +5100,9 @@
             TimerView.renderTree();
             FolderView.updateAllMeta();
             TimerView.syncAllProportionInputs();
+            if (DayAllocation.scope().frozen.size) {
+              PriorityCalculator.calculatePriority(AppState.getTimers());
+            }
             StorageService.saveTimersToLocalStorage();
             // Перемещение меняет порядок — он обязан разъехаться по устройствам
             CloudSync.bumpControl();
