@@ -114,7 +114,8 @@ test("день из жизни: планирование, отсчёт, прос
 
   // --- 7. Конец дня: ролловер сессии ------------------------------------
   const endAt = ctx.AppState.getGlobalEndTime().getTime() + 1000;
-  const idleBeforeRollover = (endAt - ctx.awayStart().getTime()) / 1000;
+  // простой до «Конца» и после него в планы нового дня повторно не вычитается
+  const idleBeforeRollover = 0;
   ctx.clock.at(endAt);
   ctx.tick();
   const timers = ctx.AppState.getTimers();
@@ -125,13 +126,12 @@ test("день из жизни: планирование, отсчёт, прос
   assert.ok(ctx.AppState.getGlobalEndTime().getTime() > ctx.clock.now, "«Конец» сдвинут на завтра");
   assert.equal(ctx.isAway(), true, "после ролловера простой продолжается");
   // Планы пересчитаны для новой сессии, и тут же из них списан простой,
-  // накопившийся с последнего тика (вкладка «спала» до самого «Конца»).
+  // (доступное время уже посчитано от «сейчас»).
   const expected = ctx.TimeCalculator.getTotalTime() - idleBeforeRollover;
   assert.ok(
     Math.abs(ctx.totalPlanned() - expected) < 1e-6,
     `планы ${ctx.totalPlanned()} != остаток ${ctx.TimeCalculator.getTotalTime()} − простой ${idleBeforeRollover}`
   );
-  assert.ok(idleBeforeRollover > 0, "к моменту ролловера был накоплен простой");
   ctx.close();
 });
 

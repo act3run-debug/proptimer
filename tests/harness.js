@@ -73,6 +73,7 @@ function collectGlobals() {
     "CloudController",
     "CloudSync",
     "CreateGroupController",
+    "DayAllocation",
     "DayBuilder",
     "DayDraft",
     "EventService",

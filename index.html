@@ -858,12 +858,53 @@
         textarea {
           font-size: 16px;
         }
+        /* Узкий экран: панель не липнет (иначе съедает пятую часть экрана),
+           поля времени не обрезаются, модальные окна не шире экрана */
         #globalControls {
+          position: static;
           padding: 6px 8px;
+        }
+        #scheduleStart,
+        #globalEndTime {
+          width: 112px;
+        }
+        #scheduleStartLabel {
+          white-space: normal;
+        }
+        #modalBox {
+          min-width: 0;
+          box-sizing: border-box;
+          max-width: 94vw;
         }
         #modalBox.day-builder {
           min-width: 0;
           width: 96%;
+        }
+      }
+      /* Сенсорные экраны: цели нажатия не меньше ~40px (рекомендация Apple — 44) */
+      @media (pointer: coarse) {
+        button {
+          min-height: 40px;
+          padding: 6px 14px;
+        }
+        .compact-toggle,
+        .move-buttons .move-button,
+        button.day-freeze {
+          min-width: 40px;
+          min-height: 40px;
+          width: 40px;
+          height: 40px;
+          font-size: 14px;
+        }
+        input[type="number"],
+        input[type="text"],
+        input[type="time"],
+        input[type="password"],
+        select {
+          height: 40px;
+        }
+        input[type="number"] {
+          min-width: 64px;
         }
       }
     </style>
@@ -2296,7 +2337,9 @@
             Number.isFinite(parsed) ? parsed : input.value
           );
           TimerView.syncAllProportionInputs();
-          AppController.calculateRecommendations();
+          // Веса изменились, а снежинка масштабирует планы по весам: без
+          // пересчёта остатки расходились бы с планами до следующего клика.
+          AppController.refreshDistribution();
           // Цель влияет на рекомендации всех устройств — разослать немедленно
           CloudSync.bumpControl();
         }
@@ -2448,7 +2491,9 @@
           // Автообновление в начале клика отработало ещё до сброса, поэтому
           // без этого пересчёта «Рекомендация» оставалась прежней. Считаем до
           // bumpControl, чтобы в облако ушло уже актуальное значение.
-          AppController.calculateRecommendations();
+          // Пересчитываются и планы: «Осталось» зависит от Факта, а он
+          // изменился (иначе остаток оставался завышенным до следующего клика).
+          AppController.refreshDistribution();
           CloudSync.bumpControl();
           AppState.notify("timerUpdated", timer);
           AppState.notify("displayNeedsUpdate");
@@ -3144,6 +3189,14 @@
             // планами. В остальном распределение в простое «заморожено»:
             // планы уменьшает handleAwayMode (см. autoUpdate).
             AppController.refreshDistribution();
+            // Планы новой сессии уже посчитаны от «сейчас» (доступное время —
+            // от «сейчас» до «Конца»), поэтому всё, что прошло с границы до этого
+            // тика, в них учтено. Вкладка могла «проспать» границу (сон ноутбука,
+            // заблокированный телефон): без переноса точки простоя на «сейчас»
+            // handleAwayMode списал бы из планов НОВОГО дня ещё и всю ночь.
+            if (AppState.isAwayModeActive() && AppState.getAwayStartTime()) {
+              AppState.setAwayStartTime(new Date(now));
+            }
           }
           // Авто-«Отошёл»: пока отсчёт не идёт, взводим away-режим (до
           // начисления времени активного таймера — порядок важен).
