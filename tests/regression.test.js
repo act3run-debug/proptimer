@@ -320,8 +320,11 @@ test("«Добавить таймер» при пустом списке соз�
 
 test("рекомендации нормированы и обнуляют перевыполненные задачи", () => {
   const { ctx, a, b } = scene();
-  a.plannedSeconds = 100;
-  a.trackedSeconds = 500; // факт больше плана → перевыполнение
+  // Перевыполнение — накопленная база уже выше цели (флаг больше не зависит
+  // от прошлых планов, иначе он «залипал» после ручного уменьшения Факта)
+  a.trackedSeconds = 10 * 3600;
+  a.dailyTotalSeconds = 10 * 3600;
+  a.originalDailyTotalSeconds = 10 * 3600;
   b.trackedSeconds = 0;
   ctx.AppController.calculateRecommendations();
   assert.equal(a.recommendedProportion, 0, "перевыполненная задача не получает времени");

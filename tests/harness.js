@@ -144,11 +144,15 @@ const PRELUDE = `
 </script>
 `;
 
-function insertPrelude(html) {
+function insertPrelude(html, opts = {}) {
   const marker = "<script>";
   const at = html.indexOf(marker);
   if (at === -1) throw new Error("В index.html не найден <script>");
-  return html.slice(0, at) + PRELUDE + html.slice(at);
+  // noNotification: как iOS Safari вне «домашнего экрана» — Notification API нет
+  const noNotification = opts.noNotification
+    ? "\n<script>delete window.Notification;</script>\n"
+    : "";
+  return html.slice(0, at) + PRELUDE + noNotification + html.slice(at);
 }
 
 /**
@@ -157,6 +161,7 @@ function insertPrelude(html) {
  * @param {number} [opts.now]  стартовое «серверное» время (мс epoch)
  * @param {string} [opts.html] альтернативный HTML (например, копия до правок)
  * @param {string} [opts.timezone] TZ для window (по умолчанию UTC)
+ * @param {boolean} [opts.noNotification] окружение без Notification API (iOS Safari)
  */
 // Реестр всех созданных окружений: закрытие окон в конце прогона гарантирует,
 // что процесс node --test завершится, даже если отдельный тест упал раньше
@@ -180,7 +185,7 @@ function idOf(x) {
 }
 
 function createContext(opts = {}) {
-  const html = buildHtml(insertPrelude(opts.html || readHtml()));
+  const html = buildHtml(insertPrelude(opts.html || readHtml(), opts));
   const virtualConsole = new VirtualConsole();
   if (process.env.VERBOSE) {
     virtualConsole.on("jsdomError", e => console.error("[jsdom]", e));

@@ -2,6 +2,10 @@
 <html>
   <head>
     <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
     <title>Пропорциональный таймер</title>
     <style>
       /* =================================================================
@@ -833,7 +837,27 @@
       .merge-siblings.hidden {
         display: none;
       }
+      /* Мобильные браузеры: без задержки двойного тапа и без авто-зума
+         страницы при фокусе в поле (iOS Safari зумит поля со шрифтом < 16px) */
+      button,
+      input,
+      select,
+      label {
+        touch-action: manipulation;
+      }
+      html {
+        -webkit-text-size-adjust: 100%;
+        text-size-adjust: 100%;
+      }
       @media (max-width: 560px) {
+        input[type="number"],
+        input[type="text"],
+        input[type="time"],
+        input[type="password"],
+        select,
+        textarea {
+          font-size: 16px;
+        }
         #globalControls {
           padding: 6px 8px;
         }
@@ -913,17 +937,30 @@
         syncIntervalMs: 20000, // интервал фоновой синхронизации, мс
       };
       class NotificationService {
+        // iOS Safari (вне «домашнего экрана») не имеет Notification API:
+        // обращение к нему бросало ReferenceError на верхнем уровне скрипта,
+        // и вся остальная программа не инициализировалась — клики не
+        // работали. Теперь API используется только если он доступен.
+        static isSupported() {
+          return typeof Notification === "function";
+        }
         static initializeNotificationSystem() {
-          Notification.requestPermission();
+          if (!this.isSupported()) return;
+          try {
+            const asked = Notification.requestPermission();
+            if (asked && typeof asked.catch === "function") asked.catch(() => {});
+          } catch (e) {}
         }
         static checkNotificationPermission() {
-          return Notification.permission === "granted";
+          return this.isSupported() && Notification.permission === "granted";
         }
         static showNotification(title, message) {
           if (this.checkNotificationPermission()) {
-            new Notification(title, {
-              body: message,
-            });
+            try {
+              new Notification(title, {
+                body: message,
+              });
+            } catch (e) {}
           }
         }
         static notifyTaskCompleted(taskName) {
@@ -1305,6 +1342,7 @@
                 (parent.originalDailyTotalSeconds || 0) * share,
               lifetimeTotalSeconds: (parent.lifetimeTotalSeconds || 0) * share,
               plannedSeconds: 0,
+              planOffset: 0,
               baseAllocation: 0,
               remainingSeconds: 0,
               isTracking: false,
@@ -1805,6 +1843,7 @@
           );
           timer.trackedSeconds = num(raw.trackedSeconds, 0);
           timer.plannedSeconds = num(raw.plannedSeconds, 0);
+          timer.planOffset = num(raw.planOffset, 0);
           timer.baseAllocation = num(raw.baseAllocation, 0);
           timer.remainingSeconds = num(raw.remainingSeconds, 0);
           timer.totalDuration = num(raw.totalDuration, 0);
@@ -2477,7 +2516,7 @@
           CloudSync.bumpControl();
           TimerView.updateAllTimerProportions();
           CalculationService.updateCalculations();
-          AppController.calculateRecommendations();
+          AppController.refreshDistribution();
           AppState.notify("displayNeedsUpdate");
         }
       }
@@ -2494,6 +2533,7 @@
             startTime: null,
             trackingSnapshot: null,
             plannedSeconds: 0,
+            planOffset: 0,
             baseAllocation: 0,
             totalDuration: 0,
             dailyTrackedSeconds: 0,
@@ -2629,6 +2669,17 @@
             // Ручная коррекция во время трекинга: сдвигаем снимок,
             // вывод счётчиков продолжается от скорректированных значений
             const snap = timer.trackingSnapshot;
+            // База, подтянутая сегодняшним замером, уменьшается вместе с
+            // ручным уменьшением «Факта» (иначе рекомендации «залипают»)
+            if (
+              delta < 0 &&
+              (snap.originalDailyTotalSeconds || 0) <= (snap.dailyTotalSeconds || 0)
+            ) {
+              snap.originalDailyTotalSeconds = Math.max(
+                0,
+                (snap.originalDailyTotalSeconds || 0) + delta
+              );
+            }
             snap.trackedSeconds = (snap.trackedSeconds || 0) + delta;
             snap.totalTrackedSeconds = (snap.totalTrackedSeconds || 0) + delta;
             snap.totalDuration = (snap.totalDuration || 0) + delta;
@@ -2639,6 +2690,8 @@
             this.syncTrackedFromClock(timer, new Date(CloudSync.serverNow()));
             return;
           }
+          const originalBefore = Number(timer.originalDailyTotalSeconds) || 0;
+          const dailyBefore = Number(timer.dailyTotalSeconds) || 0;
           timer.totalTrackedSeconds = (timer.totalTrackedSeconds || 0) + delta;
           timer.totalDuration += delta;
           timer.trackedSeconds += delta;
@@ -2650,13 +2703,20 @@
           // каждым тиком, а только подтягивается до уровня dailyTotalSeconds.
           // Иначе после сброса сессии вчерашняя база (на которой держится
           // "Фактическая пропорция") уничтожалась первым же тиком нового дня.
-          if ((timer.originalDailyTotalSeconds || 0) < timer.dailyTotalSeconds) {
+          // При уменьшении «Факта» база, подтянутая сегодняшними замерами
+          // (original <= daily), уменьшается на ту же величину; вчерашняя/
+          // ручная база выше дневного итога остаётся нетронутой.
+          if (delta < 0 && originalBefore <= dailyBefore) {
+            timer.originalDailyTotalSeconds = Math.max(0, originalBefore + delta);
+          } else if (
+            (timer.originalDailyTotalSeconds || 0) < timer.dailyTotalSeconds
+          ) {
             timer.originalDailyTotalSeconds = timer.dailyTotalSeconds;
           }
         }
 
         static calculateRemainingTime(timer, scope) {
-          return DayAllocation.plan(timer, scope) - timer.trackedSeconds;
+          return DayAllocation.remaining(timer, scope);
         }
         static updateRemainingTime(timer, scope) {
           timer.remainingSeconds = this.calculateRemainingTime(timer, scope);
@@ -2664,6 +2724,9 @@
         }
         static setPlannedSeconds(timer, seconds) {
           timer.plannedSeconds = seconds;
+        }
+        static setPlanOffset(timer, offset) {
+          timer.planOffset = offset;
         }
         static setBaseAllocation(timer, allocation) {
           timer.baseAllocation = allocation;
@@ -2732,6 +2795,32 @@
           );
           return normalizedRecommendations;
         }
+        static baseTime(timer) {
+          return Math.max(
+            timer.originalDailyTotalSeconds || 0,
+            timer.dailyTotalSeconds || 0
+          );
+        }
+        // Время, на которое делится «целевой» день: накопленная база всех
+        // задач + реально доступное время (то же, что в рекомендациях).
+        static targetTotalTime(timers, totalTime) {
+          const { remainingTime } = this.calculateSpentAndRemainingTime(
+            timers,
+            totalTime
+          );
+          const available = remainingTime === 0 ? totalTime : remainingTime;
+          return (
+            timers.reduce((sum, t) => sum + this.baseTime(t), 0) +
+            Math.max(0, available)
+          );
+        }
+        // Сколько таймер уже съел сверх своей цели в текущей сессии
+        // (не больше его Факта): это «долг», уменьшающий «Осталось».
+        static overdueSeconds(timer, targetTotal) {
+          const over =
+            this.baseTime(timer) - (timer.targetProportion || 0) * targetTotal;
+          return Math.min(Math.max(0, over), Math.max(0, timer.trackedSeconds || 0));
+        }
         static calculateSpentAndRemainingTime(timers, totalTime) {
           const spentToday = timers.reduce(
             (sum, timer) => sum + timer.trackedSeconds,
@@ -2766,7 +2855,7 @@
           );
           const totalTargetTime = sumTotal + remainingTime;
           const totalWeight = timers.reduce((sum, t) => sum + t.proportion, 0);
-          return timers.map(timer => {
+          const items = timers.map(timer => {
             const baseTime = Math.max(
               timer.originalDailyTotalSeconds || 0,
               timer.dailyTotalSeconds
@@ -2775,9 +2864,17 @@
             const currentTargetTime =
               (timer.proportion / totalWeight) * remainingTime;
             const necessaryTime = Math.max(targetTime - baseTime, 0);
-            const isOverperformed = timer.trackedSeconds > timer.plannedSeconds;
+            // «Перевыполнен» — база уже выше цели. Раньше флаг зависел от
+            // прошлых планов (Факт > План) и «залипал»: у перевыполненного
+            // нулевой вес давал нулевой план, и таймер не мог вернуться.
+            const isOverperformed = baseTime > targetTime;
             return { ...timer, necessaryTime, isOverperformed };
           });
+          // Если перевыполнены все, делить доступное время всё равно нужно
+          if (items.length && items.every(r => r.isOverperformed)) {
+            items.forEach(r => (r.isOverperformed = false));
+          }
+          return items;
         }
         static distributeRemainingTime(recommendations, remainingTime) {
           const nonOverperformed = recommendations.filter(
@@ -2797,11 +2894,13 @@
               if (rec.isOverperformed) {
                 return { ...rec, necessaryTime: 0 };
               }
+              const share =
+                sumTargetProportions > 0
+                  ? rec.targetProportion / sumTargetProportions
+                  : 1 / nonOverperformed.length;
               return {
                 ...rec,
-                necessaryTime:
-                  rec.necessaryTime +
-                  (freeTime * rec.targetProportion) / sumTargetProportions,
+                necessaryTime: rec.necessaryTime + freeTime * share,
               };
             });
           }
@@ -3003,11 +3102,8 @@
               // снимка (сходятся на всех устройствах), а не копят дельты
               TimerModel.syncTrackedFromClock(t, now);
               updatedTimers.push(t);
-              const plan = DayAllocation.plan(t, scope);
-              if (
-                t.trackedSeconds >= plan &&
-                t.trackedSeconds - plan < delta
-              ) {
+              const left = DayAllocation.remaining(t, scope);
+              if (left <= 0 && -left < delta) {
                 NotificationService.notifyTaskCompleted(t.name);
               }
             }
@@ -3071,6 +3167,18 @@
           if (!(totalWeight > 0)) return 0;
           return (timer.proportion / totalWeight) * remaining;
         }
+        static updateTimerPlanOffset(timer, targetTotal, timerId) {
+          // «Осталось» = План − (Факт − Факт на момент плана) − долг: план —
+          // доля реально доступного времени на момент пересчёта, поэтому уже
+          // набранный Факт второй раз из него не вычитается.
+          if (timerId === null || timer.id === timerId) {
+            TimerModel.setPlanOffset(
+              timer,
+              (timer.trackedSeconds || 0) -
+                ProportionCalculator.overdueSeconds(timer, targetTotal)
+            );
+          }
+        }
         static updateTimerPlannedSeconds(timer, newPlan, timerId) {
           // Фикс БАГ #1: timerId === null теперь означает "пересчитать планы
           // ВСЕМ таймерам" (установка/смена "Конца", ролловер суток,
@@ -3084,6 +3192,10 @@
         }
         static updateTimerPlans(timers, remaining, timerId, totalWeight) {
           const updatedTimers = [];
+          const targetTotal = ProportionCalculator.targetTotalTime(
+            AppState.getTimers(),
+            remaining
+          );
           timers.forEach(t => {
             const newPlan = this.updateBaseAllocation(
               t,
@@ -3092,6 +3204,7 @@
             );
             TimerModel.setBaseAllocation(t, newPlan);
             this.updateTimerPlannedSeconds(t, newPlan, timerId);
+            this.updateTimerPlanOffset(t, targetTotal, timerId);
             updatedTimers.push(t);
           });
           updatedTimers.forEach(t => {
@@ -4014,7 +4127,7 @@
           let activeTimer = timers.find(t => t.isTracking);
           if (
             activeTimer &&
-            activeTimer.trackedSeconds > DayAllocation.plan(activeTimer)
+            DayAllocation.remaining(activeTimer) < 0
           ) {
             AppState.setAutoAwayModeActive(true);
           } else {
@@ -4066,6 +4179,14 @@
         static plan(timer, { frozen, scale } = this.scope()) {
           // У исключённого таймера нет оставшегося времени, «Факт» сохраняется.
           return frozen.has(timer.id) ? timer.trackedSeconds : timer.plannedSeconds * scale;
+        }
+        static remaining(timer, { frozen, scale } = this.scope()) {
+          if (frozen.has(timer.id)) return 0;
+          return (
+            timer.plannedSeconds * scale -
+            timer.trackedSeconds +
+            (Number(timer.planOffset) || 0)
+          );
         }
         static button(id) {
           return UIFactory.createButton("❄", "toggle-day-freeze", {
@@ -7354,6 +7475,7 @@
           "originalDailyTotalSeconds",
           "lifetimeTotalSeconds",
           "plannedSeconds",
+          "planOffset",
           "baseAllocation",
           "targetProportion",
           "proportion",

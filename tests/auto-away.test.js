@@ -302,8 +302,10 @@ test("простой «съедает» доступное время: оста�
   ctx.tick();
   assert.ok(Math.abs(a.plannedSeconds - (planBefore - 1200)) < 1e-6, `план ${a.plannedSeconds}`);
   assert.equal(a.trackedSeconds, 600, "факт не изменился — отсчёт не идёт");
+  // После пересчёта (удаление задачи) план — доля УЖЕ уменьшенного на
+  // намеренные 600 с доступного времени, поэтому Факт второй раз не вычитается.
   assert.ok(
-    Math.abs(a.remainingSeconds - (planBefore - 1800)) < 1e-6,
+    Math.abs(a.remainingSeconds - (planBefore - 1200)) < 1e-6,
     `остаток ${a.remainingSeconds}`
   );
   assert.equal(ctx.cardText(a, "remaining"), ctx.Utils.formatTime(a.remainingSeconds));
